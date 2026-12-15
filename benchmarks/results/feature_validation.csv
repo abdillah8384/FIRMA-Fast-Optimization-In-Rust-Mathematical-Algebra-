@@ -1,0 +1,7 @@
+feature,model,solver_flags,firma_class,firma_status,firma_objective,reference,reference_method,rel_diff
+"SOCP, interior point",socp_clarabel.frm,,SOCP,Optimal,0.12225,0.122249543,SciPy SLSQP on the same problem,4.57e-07
+"SOCP, outer approximation",socp_outer_approx.frm,--outer-approx,SOCP,Optimal,0.122252,0.122249543,SciPy SLSQP on the same problem,2.46e-06
+"SDP, theta(C5)",theta_c5.frm,,SDP,Optimal,2.236068,2.23606798,closed form sqrt(5) (Lovasz 1979),1.01e-08
+"SDP, theta(C7)",theta_c7.frm,,SDP,Optimal,3.317667,3.31766721,closed form n cos(pi/n)/(1+cos(pi/n)),6.25e-08
+"Two-stage stochastic, E and CVaR",stochastic_cvar.frm,,LP,Optimal,23000,23000,exact evaluation at the breakpoints,0.00e+00
+"Bilevel (KKT, big-M)",bilevel_bard.frm,,MILP,Optimal,-12,-12,"enumeration of x (step 0.001), follower LP by SciPy",0.00e+00

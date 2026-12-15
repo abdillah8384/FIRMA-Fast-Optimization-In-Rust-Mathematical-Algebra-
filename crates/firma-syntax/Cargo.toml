@@ -1,0 +1,11 @@
+[package]
+name = "firma-syntax"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Lexer, Parser, AST, and LaTeX Renderer for FIRMA"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,18 @@
+[package]
+name = "firma-fosi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "FIRMA Open Solver Interface (FOSI) — Native Rust Clarabel, Pure-Rust LP/MILP, Open-Source Bridges, Commercial libloading Dynamic Plugins, and Automatic Bridge System"
+
+[dependencies]
+firma-syntax = { path = "../firma-syntax" }
+firma-ir = { path = "../firma-ir" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+clarabel = { workspace = true }
+blas = { path = "../blas-shim/blas" }
+libloading = { workspace = true }
+dirs = { workspace = true }

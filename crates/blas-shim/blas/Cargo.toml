@@ -1,0 +1,10 @@
+[package]
+name = "blas"
+version = "0.22.0"
+edition = "2021"
+license = "MIT"
+description = "FIRMA local stand-in for the blas crate (routines loaded at run time from the shipped OpenBLAS)"
+publish = false
+
+[dependencies]
+libloading = { workspace = true }

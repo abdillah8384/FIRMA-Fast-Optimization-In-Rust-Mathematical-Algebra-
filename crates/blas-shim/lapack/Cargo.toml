@@ -1,0 +1,10 @@
+[package]
+name = "lapack"
+version = "0.19.0"
+edition = "2021"
+license = "MIT"
+description = "FIRMA local stand-in for the lapack crate (routines loaded at run time from the shipped OpenBLAS)"
+publish = false
+
+[dependencies]
+blas = { path = "../blas" }

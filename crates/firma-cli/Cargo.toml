@@ -1,0 +1,19 @@
+[package]
+name = "firma-cli"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "FIRMA Command-Line Compiler & Solver Runner (`firmac`)"
+
+[[bin]]
+name = "firmac"
+path = "src/main.rs"
+
+[dependencies]
+rayon = { workspace = true }
+firma-syntax = { path = "../firma-syntax" }
+firma-ir = { path = "../firma-ir" }
+firma-fosi = { path = "../firma-fosi" }
+clap = { workspace = true }
+serde_json = { workspace = true }

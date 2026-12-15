@@ -1,0 +1,4 @@
+status 2
+objective 79794.67855612
+gentime 0.0470
+soltime 6.5790

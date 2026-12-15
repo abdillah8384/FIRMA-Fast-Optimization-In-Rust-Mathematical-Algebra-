@@ -1,0 +1,17 @@
+[package]
+name = "firma-ir"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "FIRMA Intermediate Representation, Parallel Matrix Compiler, Data Loader (CSV/Excel), Reformulator, and Exporters"
+
+[dependencies]
+firma-syntax = { path = "../firma-syntax" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+rayon = { workspace = true }
+calamine = { workspace = true }
+csv = { workspace = true }
+rust_xlsxwriter = { workspace = true }
