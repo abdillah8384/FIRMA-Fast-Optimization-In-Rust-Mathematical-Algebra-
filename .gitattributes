@@ -4,3 +4,8 @@
 *.ico binary
 *.pdf binary
 *.xlsx binary
+
+# Language statistics on GitHub: count the Rust source, not benchmark data and models
+benchmarks/** linguist-vendored
+*.gms linguist-detectable=false
+*.frm linguist-detectable=false
