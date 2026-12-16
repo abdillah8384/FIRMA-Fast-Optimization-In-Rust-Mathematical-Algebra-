@@ -1,0 +1,16 @@
+[package]
+name = "firma-engine"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+firma-syntax = { path = "../firma-syntax" }
+firma-ir = { path = "../firma-ir" }
+firma-fosi = { path = "../firma-fosi" }
+firma-uncertainty = { path = "../firma-uncertainty" }
+firma-data = { path = "../firma-data" }
+serde.workspace = true
+serde_json.workspace = true
+rayon.workspace = true

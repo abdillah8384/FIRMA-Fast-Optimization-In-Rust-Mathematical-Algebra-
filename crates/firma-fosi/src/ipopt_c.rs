@@ -239,11 +239,12 @@ fn options(model: &CompiledModel, log: Option<&str>) -> Vec<(String, String)> {
         ("print_level".into(), "0".into()),
         ("sb".into(), "yes".into()),
         ("max_iter".into(), "3000".into()),
+        ("mu_strategy".into(), "adaptive".into()),
     ];
     for (k, v) in &model.solver_options {
         let key = match k.as_str() {
             "time_limit" => "max_wall_time",
-            "mip_gap" | "threads" => continue,
+            "mip_gap" | "threads" | "decompose" | "block_size" => continue,
             other => other,
         };
         o.push((key.to_string(), v.clone()));
@@ -267,23 +268,86 @@ fn options(model: &CompiledModel, log: Option<&str>) -> Vec<(String, String)> {
     o
 }
 
-/// Solves `model` with Ipopt. A model whose variables fall into independent groups (no
-/// constraint or objective term links two groups) is decomposed: each block is solved as a
-/// problem of its own, in its own dimension, and the block solutions are put back in the
-/// original variable order. The Jacobian and the Hessian of such a model are block diagonal, so
-/// the block KKT systems together are the KKT system of the whole model. `FIRMA_DECOMPOSE=0`
-/// turns this off; `FIRMA_BLOCK_SIZE` sets the target number of variables per block.
+/// Controls pre-solve block decomposition before calling Ipopt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecomposeMode {
+    /// Never decompose; always pass the undivided model to Ipopt.
+    Off,
+    /// Exact/GAMS-compatible default: only decompose when the model is provably convex.
+    /// Nonconvex NLPs are kept undivided so Ipopt follows the exact same barrier path as GAMS/JuMP.
+    Auto,
+    /// Always decompose separable models above `2 * block_size`, including nonconvex NLPs.
+    Force,
+}
+
+impl DecomposeMode {
+    fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "0" | "off" | "false" | "no" | "none" => Some(Self::Off),
+            "auto" | "convex" | "exact" | "safe" => Some(Self::Auto),
+            "1" | "on" | "true" | "yes" | "force" | "all" => Some(Self::Force),
+            _ => None,
+        }
+    }
+
+    fn resolve(model: &CompiledModel) -> Self {
+        if let Some(v) = model
+            .solver_options
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "decompose")
+            .and_then(|(_, s)| Self::parse(s))
+        {
+            return v;
+        }
+        if let Ok(v) = std::env::var("FIRMA_DECOMPOSE") {
+            if let Some(mode) = Self::parse(&v) {
+                return mode;
+            }
+        }
+        Self::Auto
+    }
+}
+
+/// Solves `model` with Ipopt.
+///
+/// Pre-solve decomposition policy (`FIRMA_DECOMPOSE` or solver option `decompose`):
+/// - `auto` (default): keeps general/nonconvex NLPs undivided so Ipopt follows the exact same
+///   barrier path and reaches the same local optimum as GAMS/JuMP; only provably convex separable
+///   models with at least `2 * block_size` variables are decomposed into independent blocks.
+/// - `off` / `0`: disables decomposition completely.
+/// - `force` / `1`: forces block decomposition on any separable model (v0.2.1 behavior).
 pub fn solve(model: &CompiledModel) -> SolveResponse {
     let log = std::env::var("FOSI_IPOPT_LOG").ok();
-    let enabled = std::env::var("FIRMA_DECOMPOSE").map(|v| v != "0").unwrap_or(true);
-    let target = std::env::var("FIRMA_BLOCK_SIZE").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_BLOCK);
-    if enabled && model.vars.len() >= 2 * target {
+    let mode = DecomposeMode::resolve(model);
+    let target = model
+        .solver_options
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "block_size")
+        .and_then(|(_, v)| v.parse().ok())
+        .or_else(|| std::env::var("FIRMA_BLOCK_SIZE").ok().and_then(|v| v.parse().ok()))
+        .unwrap_or(DEFAULT_BLOCK);
+    let large_enough = model.vars.len() >= 2 * target;
+    let should_decompose = match mode {
+        DecomposeMode::Off => false,
+        DecomposeMode::Auto => large_enough && firma_ir::decompose::is_provably_convex(model),
+        DecomposeMode::Force => large_enough,
+    };
+    if should_decompose {
         let t0 = Instant::now();
         if let Some(blocks) = firma_ir::decompose::decompose(model, target) {
             return solve_blocks(model, blocks, log.as_deref(), t0);
         }
     }
-    solve_one(model, log.as_deref())
+    let mut resp = solve_one(model, log.as_deref());
+    if mode == DecomposeMode::Auto && large_enough && !firma_ir::decompose::is_provably_convex(model) {
+        resp.logs.insert(
+            0,
+            "[Presolve] nonconvex NLP kept undivided for GAMS-consistent barrier path (set FIRMA_DECOMPOSE=force to enable block decomposition)".to_string(),
+        );
+    }
+    resp
 }
 
 /// Default number of variables per block of a decomposed model.

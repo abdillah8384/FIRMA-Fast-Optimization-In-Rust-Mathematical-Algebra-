@@ -112,7 +112,7 @@ fn test_csv_excel_loader_and_dispatch() {
     let s7 = std::fs::read_to_string(examples_dir().join("07_csv_excel_power_dispatch.frm")).unwrap();
     let ctx = CompileContext {
         base_dir: Some(examples_dir()),
-        bindings: vec![],
+        ..Default::default()
     };
     let m7 = compile_program(&parse_firma(&s7).unwrap(), ctx).unwrap();
     let r7 = solve_with_fosi(&m7, "HiGHS", &BridgeConfig::default());
@@ -472,4 +472,190 @@ solve Shop
     assert!(migrated.starts_with("model Shop\n"), "{migrated}");
     assert_eq!(firma_syntax::format_source(&migrated).unwrap(), migrated);
     assert!((solve(&migrated) - 500.0).abs() < 1e-6);
+}
+
+
+#[test]
+fn test_presolve_keeps_nonconvex_nlp_undivided_by_default() {
+    // Separable nonconvex Rastrigin with 20 variables and block_size=5 (so n >= 2 * block_size).
+    // In default `auto` mode, pre-solve must keep the nonconvex NLP undivided (no block splitting)
+    // so Ipopt follows the exact same barrier path as GAMS/JuMP.
+    let src = r#"
+model RastriginPresolve
+params
+  pi = 3.141592653589793
+sets
+  I = 1..20
+vars
+  x[i in I] in [-5.12, 5.12] start 1.5 + sin(i)
+minimize F:
+  200 + sum[i in I] (x[i]^2 - 10 * cos(2 * pi * x[i]))
+end
+solve RastriginPresolve with Ipopt { tol: 1e-8, block_size: 5 }
+"#;
+    let model = compile_program(&parse_firma(src).unwrap(), CompileContext::default()).unwrap();
+    let r = solve_with_fosi(&model, "Ipopt", &BridgeConfig::default());
+    if r.status == SolveStatus::Error {
+        eprintln!("Ipopt not available, skipping: {:?}", r.logs);
+        return;
+    }
+    assert_eq!(r.status, SolveStatus::Optimal, "Ipopt logs: {:?}", r.logs);
+    assert!(
+        r.logs.iter().any(|l| l.contains("[Presolve] nonconvex NLP kept undivided")),
+        "expected presolve log, got: {:?}",
+        r.logs
+    );
+    assert!(
+        !r.logs.iter().any(|l| l.contains("[Decomposition]")),
+        "default mode must not decompose nonconvex NLP: {:?}",
+        r.logs
+    );
+    assert!(
+        !r.logs.iter().any(|l| l.contains("was not accepted")),
+        "presolve options must not leak to Ipopt: {:?}",
+        r.logs
+    );
+}
+
+
+#[test]
+fn test_include_import_inter_model_communication_and_cross_model_plot() {
+    use firma_ir::{compile_cross_model_plots, compile_model, load_program_file, SolvedModelSnapshot};
+
+    let tmp = std::env::temp_dir().join(format!("firma_include_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Shared sets/params fragment included inside a model
+    std::fs::write(
+        tmp.join("shared.frm"),
+        r#"
+sets
+  I = 1..3
+params
+  c[I] = [2, 3, 4]
+"#,
+    )
+    .unwrap();
+
+    // 2. External model file (Stage1)
+    std::fs::write(
+        tmp.join("stage1.frm"),
+        r#"
+model Stage1
+  include "shared.frm"
+vars
+  x[I] in [0, 10]
+minimize Cost1:
+  sum[i in I] c[i] * x[i]
+subject to
+  MinTotal: sum[i in I] x[i] >= 6
+end
+solve Stage1 with HiGHS
+"#,
+    )
+    .unwrap();
+
+    // 3. Another external model file imported with alias `Alt`
+    std::fs::write(
+        tmp.join("other.frm"),
+        r#"
+model OriginalName
+  include "shared.frm"
+vars
+  x[I] in [0, 10]
+minimize CostAlt:
+  sum[i in I] (c[i] + 1) * x[i]
+subject to
+  MinTotal: sum[i in I] x[i] >= 6
+end
+solve OriginalName with HiGHS
+"#,
+    )
+    .unwrap();
+
+    // 4. Main file: includes stage1.frm, imports other.frm as Alt, defines Stage2 that uses
+    //    Stage1.x[i] and Stage1.objective, and plots across models!
+    let main_path = tmp.join("main.frm");
+    std::fs::write(
+        &main_path,
+        r#"
+include "stage1.frm"
+import "other.frm" as Alt
+
+model Stage2
+  include "shared.frm"
+params
+  prev_x[i in I] = Stage1.x[i]
+  prev_obj = Stage1.objective
+vars
+  x[I] in [0, 10]
+minimize Cost2:
+  sum[i in I] c[i] * x[i]
+subject to
+  AtLeastPrev[i in I]: x[i] >= prev_x[i]
+  HigherTotal: sum[i in I] x[i] >= 9
+end
+
+solve Stage2 with HiGHS
+
+plot line Stage1.x[i] as "Stage 1", Stage2.x[i] as "Stage 2", Alt.x[i] as "Alt" { title: "Cross-Model Dispatch" }
+plot bar Stage1.objective as "Stage 1", Stage2.objective as "Stage 2", Alt.objective as "Alt" { title: "Total Cost" }
+plot line Stage2.x[i] - Stage1.x[i] as "Delta"
+"#,
+    )
+    .unwrap();
+
+    let prog = load_program_file(&main_path).expect("load_program_file with includes");
+    assert_eq!(prog.models.len(), 3);
+    assert_eq!(prog.solves.len(), 3);
+    assert_eq!(prog.plots.len(), 3);
+
+    let mut snapshots = firma_ir::fxhash::HashMap::default();
+    for s in &prog.solves {
+        let ctx = CompileContext {
+            base_dir: Some(tmp.clone()),
+            bindings: vec![],
+            model_results: snapshots.clone(),
+        };
+        let m = compile_model(&prog, &s.model, ctx).expect("compile_model");
+        let r = solve_with_fosi(&m, &s.solver, &BridgeConfig::default());
+        assert_eq!(r.status, SolveStatus::Optimal, "{}: {:?}", m.name, r.logs);
+        snapshots.insert(
+            m.name.clone(),
+            SolvedModelSnapshot::from_solve(&m, r.objective, &r.primal_values),
+        );
+    }
+
+    // Stage1: min 2*x1 + 3*x2 + 4*x3 s.t. sum x >= 6, x <= 10 => x1=6, obj=12
+    assert!((snapshots["Stage1"].objective.unwrap() - 12.0).abs() < 1e-6);
+    // Alt: min 3*x1 + 4*x2 + 5*x3 s.t. sum x >= 6 => x1=6, obj=18
+    assert!((snapshots["Alt"].objective.unwrap() - 18.0).abs() < 1e-6);
+    // Stage2: x >= Stage1.x and sum x >= 9 => x1=9, obj=18
+    assert!((snapshots["Stage2"].objective.unwrap() - 18.0).abs() < 1e-6);
+
+    let plot_data = compile_cross_model_plots(&prog.plots, &snapshots, Some("Stage2"))
+        .expect("cross-model plots");
+    assert_eq!(plot_data.len(), 3);
+    // Plot 1: 3 series x 3 points (I = 1..3)
+    assert_eq!(plot_data[0].series.len(), 3);
+    assert_eq!(plot_data[0].x, vec!["1", "2", "3"]);
+    assert!((plot_data[0].series[0].values[0].unwrap() - 6.0).abs() < 1e-6);
+    assert!((plot_data[0].series[1].values[0].unwrap() - 9.0).abs() < 1e-6);
+    // Plot 2: objective comparison (12, 18, 18)
+    assert!((plot_data[1].series[0].values[0].unwrap() - 12.0).abs() < 1e-6);
+    assert!((plot_data[1].series[1].values[0].unwrap() - 18.0).abs() < 1e-6);
+    assert!((plot_data[1].series[2].values[0].unwrap() - 18.0).abs() < 1e-6);
+    // Plot 3: Delta x[1] = 9 - 6 = 3
+    assert!((plot_data[2].series[0].values[0].unwrap() - 3.0).abs() < 1e-6);
+
+    // 5. Circular include detection
+    let cyc_a = tmp.join("cyc_a.frm");
+    let cyc_b = tmp.join("cyc_b.frm");
+    std::fs::write(&cyc_a, "include \"cyc_b.frm\"\n").unwrap();
+    std::fs::write(&cyc_b, "include \"cyc_a.frm\"\n").unwrap();
+    let err = load_program_file(&cyc_a).unwrap_err().to_string();
+    assert!(err.contains("Circular include"), "{err}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

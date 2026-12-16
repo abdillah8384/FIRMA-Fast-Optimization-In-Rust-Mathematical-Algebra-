@@ -462,19 +462,47 @@ checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
 name = "firma-cli"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "clap",
+ "firma-data",
+ "firma-engine",
  "firma-fosi",
  "firma-ir",
  "firma-syntax",
+ "firma-uncertainty",
  "rayon",
  "serde_json",
 ]
 
 [[package]]
+name = "firma-data"
+version = "0.3.0"
+dependencies = [
+ "csv",
+ "firma-uncertainty",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "firma-engine"
+version = "0.3.0"
+dependencies = [
+ "firma-data",
+ "firma-fosi",
+ "firma-ir",
+ "firma-syntax",
+ "firma-uncertainty",
+ "rayon",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "firma-fosi"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blas",
  "clarabel",
@@ -489,7 +517,7 @@ dependencies = [
 
 [[package]]
 name = "firma-ir"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "calamine",
  "csv",
@@ -503,10 +531,21 @@ dependencies = [
 
 [[package]]
 name = "firma-syntax"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "firma-uncertainty"
+version = "0.3.0"
+dependencies = [
+ "firma-ir",
+ "firma-syntax",
+ "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

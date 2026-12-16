@@ -19,18 +19,22 @@ pub enum CommercialVendor {
     Gurobi,
     Cplex,
     Xpress,
+    Copt,
     Mosek,
     Knitro,
+    Conopt,
 }
 
 impl CommercialVendor {
-    pub fn all() -> [Self; 5] {
+    pub fn all() -> [Self; 7] {
         [
             Self::Gurobi,
             Self::Cplex,
             Self::Xpress,
+            Self::Copt,
             Self::Mosek,
             Self::Knitro,
+            Self::Conopt,
         ]
     }
 
@@ -39,8 +43,10 @@ impl CommercialVendor {
             Self::Gurobi => "Gurobi",
             Self::Cplex => "CPLEX",
             Self::Xpress => "Xpress",
+            Self::Copt => "COPT",
             Self::Mosek => "MOSEK",
             Self::Knitro => "KNITRO",
+            Self::Conopt => "CONOPT",
         }
     }
 
@@ -49,8 +55,10 @@ impl CommercialVendor {
             Self::Gurobi => "Gurobi Optimizer (Dynamic DLL Plugin)",
             Self::Cplex => "IBM ILOG CPLEX (Dynamic DLL Plugin)",
             Self::Xpress => "FICO Xpress Optimizer (Dynamic DLL Plugin)",
+            Self::Copt => "Cardinal Optimizer / COPT (Dynamic DLL Plugin)",
             Self::Mosek => "MOSEK Conic Optimizer (Dynamic DLL Plugin)",
             Self::Knitro => "Artelys KNITRO NLP/MINLP (Dynamic DLL Plugin)",
+            Self::Conopt => "ARKI CONOPT Large-Scale NLP (Dynamic DLL Plugin)",
         }
     }
 
@@ -59,8 +67,10 @@ impl CommercialVendor {
             Self::Gurobi => "gurobi120.dll / gurobi110.dll / libgurobi120.so",
             Self::Cplex => "cplex2211.dll / cplex2210.dll / libcplex2211.so",
             Self::Xpress => "xprs.dll / libxprs.so / libxprs.dylib",
+            Self::Copt => "copt.dll / libcopt.so / libcopt.dylib",
             Self::Mosek => "mosek64_10_2.dll / libmosek64.so",
             Self::Knitro => "knitro1400.dll / libknitro.so",
+            Self::Conopt => "conopt4.dll / libconopt.so",
         }
     }
 
@@ -91,6 +101,15 @@ impl CommercialVendor {
                 ProblemClass::MISOCP,
                 ProblemClass::NLP,
             ],
+            Self::Copt => vec![
+                ProblemClass::LP,
+                ProblemClass::MILP,
+                ProblemClass::QP,
+                ProblemClass::MIQP,
+                ProblemClass::SOCP,
+                ProblemClass::MISOCP,
+                ProblemClass::SDP,
+            ],
             Self::Mosek => vec![
                 ProblemClass::LP,
                 ProblemClass::MILP,
@@ -106,6 +125,7 @@ impl CommercialVendor {
                 ProblemClass::NLP,
                 ProblemClass::MINLP,
             ],
+            Self::Conopt => vec![ProblemClass::LP, ProblemClass::QP, ProblemClass::NLP],
         }
     }
 
@@ -167,6 +187,17 @@ impl CommercialVendor {
                 "KN_get_solution",
                 "KN_free",
             ],
+            Self::Copt => &[
+                "COPT_GetBanner",
+                "COPT_CreateEnv",
+                "COPT_CreateProb",
+                "COPT_LoadProb",
+                "COPT_Solve",
+                "COPT_GetSolution",
+                "COPT_DeleteProb",
+                "COPT_DeleteEnv",
+            ],
+            Self::Conopt => &["COIDEF_Ini", "COI_Solve", "COIDEF_Free"],
         }
     }
 
@@ -175,8 +206,10 @@ impl CommercialVendor {
             "gurobi" => Some(Self::Gurobi),
             "cplex" | "ibm_cplex" => Some(Self::Cplex),
             "xpress" | "fico_xpress" => Some(Self::Xpress),
+            "copt" | "cardinal" => Some(Self::Copt),
             "mosek" => Some(Self::Mosek),
             "knitro" => Some(Self::Knitro),
+            "conopt" => Some(Self::Conopt),
             _ => None,
         }
     }
@@ -420,6 +453,8 @@ unsafe fn query_vendor_version(vendor: CommercialVendor, lib: &Library) -> Optio
         }
         CommercialVendor::Cplex => Some("IBM CPLEX C-API (Loaded)".to_string()),
         CommercialVendor::Xpress => Some("FICO Xpress C-API (Loaded)".to_string()),
+        CommercialVendor::Copt => Some("Cardinal Optimizer COPT C-API (Loaded)".to_string()),
+        CommercialVendor::Conopt => Some("ARKI CONOPT C-API (Loaded)".to_string()),
     }
 }
 
@@ -452,6 +487,8 @@ pub fn solve_with_commercial_plugin(
                 CommercialVendor::Xpress => std::env::set_var("XPAUTH_PATH", lic),
                 CommercialVendor::Knitro => std::env::set_var("ARTELYS_LICENSE", lic),
                 CommercialVendor::Cplex => std::env::set_var("ILOG_LICENSE_FILE", lic),
+                CommercialVendor::Copt => std::env::set_var("COPT_LICENSE_DIR", lic),
+                CommercialVendor::Conopt => std::env::set_var("CONOPT_LICENSE", lic),
             }
         }
     }

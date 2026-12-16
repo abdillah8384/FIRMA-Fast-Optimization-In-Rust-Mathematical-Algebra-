@@ -45,8 +45,15 @@ solve Transport
   programs (`E[]`, `CVaR`) and bilevel programs (`follower`, reformulated with KKT conditions).
   FIRMA detects the class and picks a solver.
 * **Solvers:** HiGHS 1.13 (LP, MILP, QP) and Ipopt 3.14 with MUMPS (NLP), loaded from
-  `solvers/bin`; Clarabel (LP, QP, SOCP, SDP) compiled in; a native simplex and branch-and-bound.
+  `solvers/bin`; Clarabel (LP, QP, SOCP, SDP) compiled in; a native simplex and branch-and-bound;
+  dynamic C-API commercial plugins (**Gurobi, CPLEX, Xpress, COPT, MOSEK, KNITRO, CONOPT**);
+  AMPL-MP-style external drivers (**SCIP, CBC, GLPK, BARON, SHOT, Bonmin**); and **NVIDIA cuOpt** GPU microservice.
   First and second derivatives for Ipopt come from FIRMA's own automatic differentiation.
+* **Industrial Online Optimization, Digital Twins & HPC (0.3.0):** Built-in REST/Web/MCP server
+  (`firmac serve`), closed-loop Digital Twin hub with Hampel+Kalman noisy-stream denoising & safety bounds
+  (`firmac twin-sim`), parallel HPC Hypercube sweeps & Slurm/PBS/Kubernetes manifests (`firmac sweep`,
+  `firmac hpc-manifest`), out-of-core Big Data streaming aggregation (`firmac bigdata`), and exact
+  Robust/DRO reformulations (`firmac robust`). See [docs/INDUSTRIAL_PLATFORM.md](docs/INDUSTRIAL_PLATFORM.md).
 * **Presolve (0.2.1):** data formulas and linear sums are evaluated by position, and a model whose
   variables fall into independent groups is solved block by block.
 * **Command-line tool:** `firmac run`, `check` (timings and model size), `latex`, `export`

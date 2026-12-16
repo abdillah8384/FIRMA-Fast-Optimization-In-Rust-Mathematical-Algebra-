@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+title: "FIRMA: Fast Optimization in Rust for Mathematics and Algebra"
+message: "If you use FIRMA in your research or engineering workflows, please cite this software."
+type: software
+authors:
+  - given-names: Muhammad
+    family-names: Abdillah
+    email: m.abdillah@universitaspertamina.ac.id
+    affiliation: "Electrical Engineering Study Program, Universitas Pertamina, Jakarta, Indonesia"
+    orcid: "https://orcid.org/0000-0003-0038-4780"
+repository-code: "https://github.com/abdillah8384/FIRMA-Fast-Optimization-In-Rust-for-Mathematics-and-Algebra-"
+license: MIT
+version: "0.3.0"
+date-released: "2026-12-16"
+keywords:
+  - mathematical optimization
+  - algebraic modeling language
+  - automatic differentiation
+  - robust optimization
+  - digital twin
+  - real-time optimization
+  - high-performance computing
+  - rust

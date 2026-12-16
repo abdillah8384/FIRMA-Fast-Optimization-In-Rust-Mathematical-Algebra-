@@ -102,7 +102,7 @@ impl LegacyParser {
                 }
             }
         }
-        Ok(Program { models, solves, plots })
+        Ok(Program { includes: Vec::new(), models, solves, plots })
     }
 
     fn parse_model(&mut self) -> Result<ModelDecl, SyntaxError> {

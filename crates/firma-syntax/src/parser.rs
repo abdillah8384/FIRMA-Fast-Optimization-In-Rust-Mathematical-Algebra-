@@ -42,7 +42,7 @@ use crate::SyntaxError;
 
 /// Words with a fixed meaning in FIRMA 2; they cannot name sets, data or variables.
 pub const RESERVED: &[&str] = &[
-    "model", "sets", "params", "vars", "minimize", "maximize", "subject", "end", "problem", "index", "given", "decide", "min", "max", "such", "that", "for", "in", "sum",
+    "include", "import", "model", "sets", "params", "vars", "minimize", "maximize", "subject", "end", "problem", "index", "given", "decide", "min", "max", "such", "that", "for", "in", "sum",
     "stage", "follower", "sees", "dual", "solve", "with", "plot", "as", "over", "by", "and", "or",
     "not", "binary", "integer", "real", "free", "symmetric", "start", "csv", "xlsx",
 ];
@@ -173,6 +173,7 @@ impl Parser {
 
     // ------------------------------------------------------------------ program
     pub fn parse_program(&mut self) -> Result<Program, SyntaxError> {
+        let mut includes = Vec::new();
         let mut models = Vec::new();
         let mut solves = Vec::new();
         let mut plots = Vec::new();
@@ -182,6 +183,7 @@ impl Parser {
                 break;
             }
             match self.word() {
+                Some("include") | Some("import") => includes.push(self.parse_include()?),
                 Some("problem") => models.push(self.parse_problem()?),
                 Some("solve") => solves.push(self.parse_solve()?),
                 Some("plot") => plots.push(self.parse_plot()?),
@@ -193,10 +195,23 @@ impl Parser {
                          run `firmac migrate <file>` to convert it.",
                     )
                 }
-                _ => return self.err(format!("Expected 'model', 'solve' or 'plot', found {}", self.found())),
+                _ => return self.err(format!("Expected 'include', 'import', 'model', 'solve' or 'plot', found {}", self.found())),
             }
         }
-        Ok(Program { models, solves, plots })
+        Ok(Program { includes, models, solves, plots })
+    }
+
+    /// `include "other.frm"` or `import "other.frm" [as Alias]`
+    fn parse_include(&mut self) -> Result<IncludeDecl, SyntaxError> {
+        let span = self.peek().span;
+        self.bump(); // `include` or `import`
+        let path = self.string("file path")?;
+        let alias = if self.eat_word("as") {
+            Some(self.name("model alias")?.0)
+        } else {
+            None
+        };
+        Ok(IncludeDecl { path, alias, span })
     }
 
     /// `model Name ... end`
@@ -253,6 +268,12 @@ impl Parser {
                 break;
             }
             match self.word() {
+                Some("include") | Some("import") => {
+                    flush(&mut items, &mut constraints);
+                    items.push(ModelItem::Include(self.parse_include()?));
+                    section = Section::None;
+                    continue;
+                }
                 Some("sets") => {
                     self.bump();
                     section = Section::Index;
@@ -1075,7 +1096,14 @@ impl Parser {
                 if self.check(&TokenKind::Dot) && self.same_line() {
                     self.bump();
                     let field = self.name("field name")?.0;
-                    Ok(Expr::FieldAccess { base: name, field })
+                    if self.check(&TokenKind::LBracket) && self.same_line() {
+                        self.bump();
+                        let indices = self.parse_expr_list(&TokenKind::RBracket)?;
+                        self.expect(&TokenKind::RBracket, "']'")?;
+                        Ok(Expr::QualifiedIndexed { model: name, name: field, indices })
+                    } else {
+                        Ok(Expr::FieldAccess { base: name, field })
+                    }
                 } else if self.check(&TokenKind::LBracket) && self.same_line() {
                     self.bump();
                     let indices = self.parse_expr_list(&TokenKind::RBracket)?;

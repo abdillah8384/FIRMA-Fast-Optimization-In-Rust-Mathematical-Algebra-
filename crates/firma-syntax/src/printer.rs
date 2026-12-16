@@ -68,6 +68,9 @@ pub fn print_program(program: &Program, source: Option<&str>) -> String {
     for (i, s) in program.solves.iter().enumerate() {
         tops.push((s.span.line, 1, i));
     }
+    for (i, s) in program.includes.iter().enumerate() {
+        tops.push((s.span.line, 3, i));
+    }
     for (i, s) in program.plots.iter().enumerate() {
         tops.push((s.span.line, 2, i));
     }
@@ -80,6 +83,15 @@ pub fn print_program(program: &Program, source: Option<&str>) -> String {
         p.comments_before(line, "");
         p.gap(line);
         match kind {
+            3 => {
+                let t = p.trailing(line);
+                let inc = &program.includes[i];
+                let s = match &inc.alias {
+                    Some(a) => format!("import \"{}\" as {a}", inc.path),
+                    None => format!("include \"{}\"", inc.path),
+                };
+                p.line("", &s, t);
+            }
             0 => p.problem(&program.models[i]),
             1 => {
                 let t = p.trailing(line);
@@ -276,6 +288,16 @@ impl Printer {
                     self.line(indent, &format!("follower {}{sees}", f.name), t);
                     self.body(&f.items, &inner);
                     self.line(indent, "end", None);
+                }
+                ModelItem::Include(inc) => {
+                    self.comments_before(inc.span.line, indent);
+                    section = "";
+                    let t = self.trailing(inc.span.line);
+                    let s = match &inc.alias {
+                        Some(a) => format!("import \"{}\" as {a}", inc.path),
+                        None => format!("include \"{}\"", inc.path),
+                    };
+                    self.line(indent, &s, t);
                 }
                 ModelItem::DataLoad(d) => {
                     self.comments_before(d.span.line, indent);
@@ -753,6 +775,9 @@ pub fn expr(e: &Expr) -> String {
         Expr::StringLit(s) => format!("\"{}\"", s.replace('"', "\\\"")),
         Expr::Ident(s) => s.clone(),
         Expr::FieldAccess { base, field } => format!("{base}.{field}"),
+        Expr::QualifiedIndexed { model, name, indices } => {
+            format!("{model}.{name}[{}]", indices.iter().map(expr).collect::<Vec<_>>().join(", "))
+        }
         Expr::Indexed { name, indices } => format!("{name}[{}]", indices.iter().map(expr).collect::<Vec<_>>().join(", ")),
         Expr::Call { func, args } => format!("{func}({})", args.iter().map(expr).collect::<Vec<_>>().join(", ")),
         Expr::Unary { op: UnaryOp::Neg, expr: inner } => format!("-{}", wrap(inner, 7)),

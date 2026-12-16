@@ -311,6 +311,73 @@ fn html_escape(s: &str) -> String {
 }
 
 /// A self-contained HTML page with every chart (Plotly is loaded from its CDN).
+/// Converts a single `PlotData` chart into an RFC-4180 CSV string suitable for Python (pandas),
+/// MATLAB (`readtable`), Excel, or Origin.
+pub fn plot_to_csv(p: &crate::model::PlotData) -> String {
+    let esc = |s: &str| -> String {
+        if s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r') {
+            format!("\"{}\"", s.replace('"', "\"\""))
+        } else {
+            s.to_string()
+        }
+    };
+    let x_header = if p.xlabel.trim().is_empty() { "x" } else { p.xlabel.trim() };
+    let mut out = String::new();
+    out.push_str(&esc(x_header));
+    for s in &p.series {
+        out.push(',');
+        out.push_str(&esc(&s.name));
+    }
+    out.push('\n');
+    let n_rows = p
+        .x
+        .len()
+        .max(p.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
+    for i in 0..n_rows {
+        let x_val = p
+            .x
+            .get(i)
+            .filter(|s| !s.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("{}", i + 1));
+        out.push_str(&esc(&x_val));
+        for s in &p.series {
+            out.push(',');
+            if let Some(Some(v)) = s.values.get(i) {
+                out.push_str(&format!("{v}"));
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Writes one `.csv` file per chart into `dir` and returns the written paths.
+pub fn write_plots_csv(
+    plots: &[crate::model::PlotData],
+    dir: &std::path::Path,
+) -> Result<Vec<std::path::PathBuf>, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let mut paths = Vec::with_capacity(plots.len());
+    for (idx, p) in plots.iter().enumerate() {
+        let slug: String = p
+            .title
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect::<String>()
+            .split('_')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("_");
+        let base = if slug.is_empty() { format!("plot_{}", idx + 1) } else { slug };
+        let path = dir.join(format!("{:02}_{base}.csv", idx + 1));
+        std::fs::write(&path, plot_to_csv(p))
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 pub fn plots_to_html(model_name: &str, subtitle: &str, plots: &[crate::model::PlotData]) -> String {
     let json = serde_json::to_string(plots).unwrap_or_else(|_| "[]".into()).replace("</", "<\\/");
     format!(
@@ -320,25 +387,73 @@ pub fn plots_to_html(model_name: &str, subtitle: &str, plots: &[crate::model::Pl
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
  body {{ margin: 0; font-family: Inter, "Segoe UI", sans-serif; background: #f1efea; color: #1d1c19; }}
- header {{ padding: 18px 28px; background: #fdfcfa; color: #1d1c19; border-bottom: 1px solid #e6e3dc; }}
+ header {{ display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 18px 28px; background: #fdfcfa; color: #1d1c19; border-bottom: 1px solid #e6e3dc; }}
  header h1 {{ margin: 0; font-size: 20px; }} header p {{ margin: 4px 0 0; opacity: .85; font-size: 13px; }}
  main {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(560px, 1fr)); gap: 16px; padding: 20px 28px; }}
- .card {{ background: #fdfcfa; border: 1px solid #e6e3dc; border-radius: 12px; box-shadow: 0 1px 2px rgba(29,28,25,.04); }}
+ .card {{ background: #fdfcfa; border: 1px solid #e6e3dc; border-radius: 12px; box-shadow: 0 1px 2px rgba(29,28,25,.04); overflow: hidden; }}
+ .card-bar {{ display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 8px 12px 0; }}
+ .csv-btn {{ font: 500 12px/1 Inter, "Segoe UI", sans-serif; padding: 6px 11px; border-radius: 7px; border: 1px solid #d5d0c5; background: #f7f5f0; color: #1d1c19; cursor: pointer; transition: background .15s, border-color .15s; }}
+ .csv-btn:hover {{ background: #ece8df; border-color: #b8b1a3; }}
  .chart {{ height: 400px; }}
 </style></head>
 <body>
-<header><h1>{name}</h1><p>{sub}</p></header>
+<header>
+  <div><h1>{name}</h1><p>{sub}</p></div>
+  <button id="download-all-csv" class="csv-btn" title="Download CSV data for all charts">Download All CSV</button>
+</header>
 <main id="charts"></main>
 <script>
 {js}
 const PLOTS = {json};
-for (const p of PLOTS) {{
+function csvEscape(v) {{
+  const s = v === null || v === undefined ? "" : String(v);
+  return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}}
+function plotToCsv(p) {{
+  const xLabel = (p.xlabel && p.xlabel.trim()) ? p.xlabel.trim() : "x";
+  const header = [xLabel, ...p.series.map(s => s.name)].map(csvEscape).join(",");
+  const nRows = Math.max(p.x.length, ...p.series.map(s => s.values.length), 0);
+  const rows = [header];
+  for (let i = 0; i < nRows; i++) {{
+    const xVal = (p.x[i] !== undefined && p.x[i] !== "") ? p.x[i] : String(i + 1);
+    const cols = [xVal, ...p.series.map(s => (s.values[i] === null || s.values[i] === undefined) ? "" : s.values[i])];
+    rows.push(cols.map(csvEscape).join(","));
+  }}
+  return rows.join("\r\n") + "\r\n";
+}}
+function slugify(text, fallback) {{
+  const s = (text || "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return s || fallback;
+}}
+function downloadCsv(p, idx) {{
+  const blob = new Blob([plotToCsv(p)], {{ type: "text/csv;charset=utf-8;" }});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  const num = String(idx + 1).padStart(2, "0");
+  a.href = url;
+  a.download = `${{num}}_${{slugify(p.title, "plot_" + (idx + 1))}}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}}
+document.getElementById("download-all-csv").addEventListener("click", () => {{
+  PLOTS.forEach((p, idx) => setTimeout(() => downloadCsv(p, idx), idx * 150));
+}});
+PLOTS.forEach((p, idx) => {{
   const card = document.createElement("div"); card.className = "card";
+  const bar = document.createElement("div"); bar.className = "card-bar";
+  const btn = document.createElement("button"); btn.className = "csv-btn";
+  btn.textContent = "Download CSV";
+  btn.title = "Download chart data as .csv for Python, MATLAB, or Excel";
+  btn.addEventListener("click", () => downloadCsv(p, idx));
+  bar.appendChild(btn);
+  card.appendChild(bar);
   const div = document.createElement("div"); div.className = "chart"; card.appendChild(div);
   document.getElementById("charts").appendChild(card);
   const f = plotToPlotly(p);
   Plotly.newPlot(div, f.data, f.layout, {{ responsive: true, displaylogo: false }});
-}}
+}});
 </script>
 </body></html>
 "#,

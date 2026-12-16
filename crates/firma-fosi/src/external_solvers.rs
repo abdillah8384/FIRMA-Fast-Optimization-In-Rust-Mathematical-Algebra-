@@ -67,5 +67,6 @@ pub fn discover_all_solvers() -> Vec<SolverInfo> {
         ),
     ];
     solvers.extend(commercial_solver_infos());
+    solvers.extend(crate::mp_driver::external_driver_infos());
     solvers
 }

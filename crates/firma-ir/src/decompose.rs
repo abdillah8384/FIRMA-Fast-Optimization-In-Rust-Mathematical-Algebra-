@@ -9,8 +9,60 @@
 //! variables renumbered from 0. `assemble` maps the block solutions back to the original
 //! variable order.
 
+use firma_syntax::ObjSense;
+
 use crate::model::{CompiledModel, LinearConstraint, NlpConstraint, SparsityStats};
 use crate::nl::{NlFunc, Tape};
+
+/// Returns `true` only when `model` is provably convex so that solving independent connected
+/// components separately is mathematically guaranteed to yield the same optimum as solving the
+/// undivided model (matching GAMS/JuMP).
+///
+/// Specifically, returns `true` only when:
+/// - there are no nonlinear constraints, SOC cones, or PSD cones;
+/// - the objective has no general nonlinear expression tapes (`obj_nl.terms` is empty); and
+/// - any quadratic objective terms are purely diagonal with the right sign for the optimization
+///   sense (`q >= 0` for `Minimize`, `q <= 0` for `Maximize`).
+///
+/// Any general nonlinear or potentially nonconvex model returns `false`, because block
+/// decomposition gives each block its own interior-point barrier parameter and line search,
+/// which can converge to a different local minimum than the undivided problem.
+pub fn is_provably_convex(model: &CompiledModel) -> bool {
+    if !model.nlp_constraints.is_empty() || !model.soc_cones.is_empty() || !model.psd_cones.is_empty() {
+        return false;
+    }
+    if let Some(f) = &model.obj_nl {
+        if !f.terms.is_empty() {
+            return false;
+        }
+    }
+    let sign = match model.sense {
+        ObjSense::Minimize => 1.0,
+        ObjSense::Maximize => -1.0,
+    };
+    let mut diag = crate::fxhash::HashMap::default();
+    let mut check_quad = |quad: &[(usize, usize, f64)]| -> bool {
+        for &(i, j, c) in quad {
+            if c == 0.0 {
+                continue;
+            }
+            if i != j {
+                return false;
+            }
+            *diag.entry(i).or_insert(0.0) += c;
+        }
+        true
+    };
+    if !check_quad(&model.obj_quad) {
+        return false;
+    }
+    if let Some(f) = &model.obj_nl {
+        if !check_quad(&f.quad) {
+            return false;
+        }
+    }
+    diag.values().all(|&q| sign * q >= -1e-15)
+}
 
 /// One block of a decomposed model.
 pub struct Block {
@@ -217,4 +269,80 @@ pub fn assemble(n: usize, blocks: &[Block], block_x: &[Vec<f64>]) -> Vec<f64> {
         }
     }
     x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{compile_program, CompileContext};
+    use firma_syntax::parse_firma;
+
+    fn compile(src: &str) -> CompiledModel {
+        let prog = parse_firma(src).expect("valid FIRMA source");
+        compile_program(&prog, CompileContext::default()).expect("compiled model")
+    }
+
+    #[test]
+    fn convex_linear_and_diagonal_qp_are_safe_to_decompose() {
+        let lp = compile(
+            r#"
+model LP
+sets
+  I = 1..4
+vars
+  x[I] in [0, 10]
+minimize F:
+  sum[i in I] x[i]
+end
+"#,
+        );
+        assert!(is_provably_convex(&lp));
+
+        let qp = compile(
+            r#"
+model ConvexQP
+sets
+  I = 1..4
+vars
+  x[I] in [-5, 5]
+minimize F:
+  sum[i in I] (x[i]^2 - 2 * x[i])
+end
+"#,
+        );
+        assert!(is_provably_convex(&qp));
+    }
+
+    #[test]
+    fn nonconvex_qp_and_nonlinear_models_are_not_provably_convex() {
+        let nonconvex_qp = compile(
+            r#"
+model NonconvexQP
+sets
+  I = 1..4
+vars
+  x[I] in [-5, 5]
+minimize F:
+  sum[i in I] (-x[i]^2)
+end
+"#,
+        );
+        assert!(!is_provably_convex(&nonconvex_qp));
+
+        let rastrigin = compile(
+            r#"
+model RastriginSmall
+params
+  pi = 3.141592653589793
+sets
+  I = 1..4
+vars
+  x[i in I] in [-5.12, 5.12] start 1.5 + sin(i)
+minimize F:
+  40 + sum[i in I] (x[i]^2 - 10 * cos(2 * pi * x[i]))
+end
+"#,
+        );
+        assert!(!is_provably_convex(&rastrigin));
+    }
 }

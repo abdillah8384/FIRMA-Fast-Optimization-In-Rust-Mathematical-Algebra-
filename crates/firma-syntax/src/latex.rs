@@ -36,6 +36,10 @@ pub fn expr_to_latex(expr: &Expr) -> String {
         Expr::FieldAccess { base, field } => {
             format!("\\mathrm{{{}}}.\\mathrm{{{}}}", escape_latex(base), escape_latex(field))
         }
+        Expr::QualifiedIndexed { model, name, indices } => {
+            let idx = indices.iter().map(expr_to_latex).collect::<Vec<_>>().join(",");
+            format!("\\mathrm{{{}}}.\\mathrm{{{}}}_{{{idx}}}", escape_latex(model), escape_latex(name))
+        }
         Expr::Indexed { name, indices } => {
             let idx = indices.iter().map(expr_to_latex).collect::<Vec<_>>().join(",");
             format!("\\mathrm{{{}}}_{{{idx}}}", escape_latex(name))

@@ -6,6 +6,8 @@ pub enum SolverKind {
     NativeRust,
     OpenSource,
     CommercialPlugin,
+    ExternalDriver,
+    GpuCloud,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

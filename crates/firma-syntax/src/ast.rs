@@ -3,7 +3,19 @@ use serde::{Deserialize, Serialize};
 use crate::token::Span;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IncludeDecl {
+    pub path: String,
+    /// Optional alias for the included file's model: `import "model_a.frm" as A`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Program {
+    /// External `.frm` files included via `include "file.frm"` or `import "file.frm" [as Alias]`.
+    #[serde(default)]
+    pub includes: Vec<IncludeDecl>,
     pub models: Vec<ModelDecl>,
     pub solves: Vec<SolveStmt>,
     /// `plot ...;` statements, drawn after the solve (or before it when they only use data).
@@ -37,6 +49,7 @@ pub struct ModelDecl {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ModelItem {
+    Include(IncludeDecl),
     DataLoad(DataLoadDecl),
     Set(SetDecl),
     Param(ParamDecl),
@@ -242,6 +255,12 @@ pub enum Expr {
     FieldAccess {
         base: String,
         field: String,
+    },
+    /// Cross-model indexed reference, e.g. `ModelA.x[i, t]`.
+    QualifiedIndexed {
+        model: String,
+        name: String,
+        indices: Vec<Expr>,
     },
     Indexed {
         name: String,

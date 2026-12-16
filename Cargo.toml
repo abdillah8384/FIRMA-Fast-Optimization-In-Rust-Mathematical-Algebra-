@@ -4,11 +4,14 @@ members = [
     "crates/firma-syntax",
     "crates/firma-ir",
     "crates/firma-fosi",
+    "crates/firma-uncertainty",
+    "crates/firma-data",
+    "crates/firma-engine",
     "crates/firma-cli",
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 authors = ["Muhammad Abdillah <Electrical Engineering Study Program - Universitas Pertamina>"]
 license = "MIT"

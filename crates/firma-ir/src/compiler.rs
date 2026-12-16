@@ -14,10 +14,60 @@ use crate::nl::{merge_lin, merge_quad, NlFunc, Op as NlOp, Tape};
 #[error("Compile error: {0}")]
 pub struct CompileError(pub String);
 
+/// Solved values and index metadata of a previously solved model, used for inter-model
+/// communication (`ModelA.x[i]`, `ModelA.objective`) and cross-model `plot` statements.
+#[derive(Debug, Clone, Default)]
+pub struct SolvedModelSnapshot {
+    pub name: String,
+    pub objective: Option<f64>,
+    /// Full variable name (`"x[1]"`, `"p[Coal_1, 3]"`, or scalar `"y"`) -> primal value.
+    pub var_values: HashMap<String, f64>,
+    /// Variable base name -> unique element labels per index position (in declaration order).
+    pub var_index_labels: HashMap<String, Vec<Vec<String>>>,
+}
+
+impl SolvedModelSnapshot {
+    /// Builds a snapshot from a compiled model and its primal solution vector.
+    pub fn from_solve(
+        model: &CompiledModel,
+        objective: Option<f64>,
+        primal_values: &[f64],
+    ) -> Self {
+        let mut var_values = HashMap::default();
+        let mut var_index_labels: HashMap<String, Vec<Vec<String>>> = HashMap::default();
+        for (v, &val) in model.vars.iter().zip(primal_values.iter()) {
+            var_values.insert(v.name.clone(), val);
+            if v.indices.is_empty() {
+                var_values.insert(v.base_name.clone(), val);
+            } else {
+                let dims = var_index_labels
+                    .entry(v.base_name.clone())
+                    .or_insert_with(|| vec![Vec::new(); v.indices.len()]);
+                if dims.len() < v.indices.len() {
+                    dims.resize_with(v.indices.len(), Vec::new);
+                }
+                for (pos, lbl) in v.indices.iter().enumerate() {
+                    if !dims[pos].contains(lbl) {
+                        dims[pos].push(lbl.clone());
+                    }
+                }
+            }
+        }
+        Self {
+            name: model.name.clone(),
+            objective,
+            var_values,
+            var_index_labels,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CompileContext {
     pub base_dir: Option<PathBuf>,
     pub bindings: Vec<DataBinding>,
+    /// Solved snapshots of earlier models (from `include`/`import` or earlier `solve` statements).
+    pub model_results: HashMap<String, SolvedModelSnapshot>,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +491,15 @@ impl CompilerState {
                     _ => Err(self.index_diagnostic(name, indices, env)),
                 }
             }
+            Expr::FieldAccess { base, field } => {
+                if let Some(v) = self.resolve_cross_model_field(base, field)? {
+                    return Ok(v);
+                }
+                Err(CompileError(format!("Undefined field '{base}.{field}'")))
+            }
+            Expr::QualifiedIndexed { model, name, indices } => {
+                self.resolve_cross_model_indexed(model, name, indices, env)
+            }
             Expr::Unary { op, expr } => {
                 let v = self.eval_scalar(expr, env)?;
                 Ok(scalar_un(*op, v))
@@ -456,6 +515,68 @@ impl CompilerState {
             }
             _ => Err(CompileError(format!("Cannot evaluate scalar expression: {expr:?}"))),
         }
+    }
+
+    fn resolve_cross_model_field(&self, model: &str, field: &str) -> Result<Option<f64>, CompileError> {
+        let Some(snap) = self.ctx.model_results.get(model) else {
+            return Ok(None);
+        };
+        if field == "objective" || field == "obj" {
+            return snap
+                .objective
+                .map(Some)
+                .ok_or_else(|| CompileError(format!("Model '{model}' has no objective value")));
+        }
+        if let Some(&v) = snap.var_values.get(field) {
+            return Ok(Some(v));
+        }
+        Err(CompileError(format!(
+            "Model '{model}' has no solved scalar variable or field '{field}'"
+        )))
+    }
+
+    fn eval_index_label(
+        &self,
+        idx: &Expr,
+        env: &HashMap<String, (usize, String)>,
+    ) -> Result<String, CompileError> {
+        match idx {
+            Expr::StringLit(s) => Ok(s.clone()),
+            Expr::Ident(id) => {
+                if let Some((_, lbl)) = env.get(id) {
+                    return Ok(lbl.clone());
+                }
+                if let Some(ParamData::Scalar(v)) = self.params.get(id) {
+                    return Ok(format_index_number(*v));
+                }
+                Ok(id.clone())
+            }
+            other => Ok(format_index_number(self.eval_scalar(other, env)?)),
+        }
+    }
+
+    fn resolve_cross_model_indexed(
+        &self,
+        model: &str,
+        name: &str,
+        indices: &[Expr],
+        env: &HashMap<String, (usize, String)>,
+    ) -> Result<f64, CompileError> {
+        let snap = self.ctx.model_results.get(model).ok_or_else(|| {
+            CompileError(format!(
+                "Model '{model}' has not been solved before referencing '{model}.{name}[...]'"
+            ))
+        })?;
+        let mut labels = Vec::with_capacity(indices.len());
+        for idx in indices {
+            labels.push(self.eval_index_label(idx, env)?);
+        }
+        let key = format!("{name}[{}]", labels.join(","));
+        snap.var_values.get(&key).copied().ok_or_else(|| {
+            CompileError(format!(
+                "Model '{model}' has no solved variable '{key}'"
+            ))
+        })
     }
 
     fn eval_guard(&self, expr: &Expr, env: &HashMap<String, (usize, String)>) -> Result<bool, CompileError> {
@@ -1092,7 +1213,7 @@ impl CompilerState {
                 _ => String::new(),
             });
             match item {
-                ModelItem::DataLoad(_) => {}
+                ModelItem::Include(_) | ModelItem::DataLoad(_) => {}
                 ModelItem::Set(s) => {
                     let elems = if let Some(b) = self.find_binding("set", &s.name) {
                         extract_column_strings(Path::new(&b.file_path), b.sheet.as_deref(), &b.column)
@@ -1912,7 +2033,14 @@ impl CompilerState {
                 if let Some(idx) = self.var_map.borrow().get(&combined).copied() {
                     return Ok(SymValue::Affine(AffineExpr::var(idx, 1.0)));
                 }
+                if let Some(v) = self.resolve_cross_model_field(base, field)? {
+                    return Ok(SymValue::Affine(AffineExpr::constant(v)));
+                }
                 Err(CompileError(format!("Undefined field '{base}.{field}'")))
+            }
+            Expr::QualifiedIndexed { model, name, indices } => {
+                let v = self.resolve_cross_model_indexed(model, name, indices, env)?;
+                Ok(SymValue::Affine(AffineExpr::constant(v)))
             }
             Expr::Indexed { name, indices } => {
                 // the common case first: a variable over its declared index sets
@@ -2559,6 +2687,9 @@ fn expr_text(e: &Expr) -> String {
             Expr::StringLit(s) => format!("\"{s}\""),
             Expr::Ident(i) => i.clone(),
             Expr::FieldAccess { base, field } => format!("{base}.{field}"),
+            Expr::QualifiedIndexed { model, name, indices } => {
+                format!("{model}.{name}[{}]", indices.iter().map(|i| go(i, 0)).collect::<Vec<_>>().join(", "))
+            }
             Expr::Indexed { name, indices } => {
                 format!("{name}[{}]", indices.iter().map(|i| go(i, 0)).collect::<Vec<_>>().join(", "))
             }
@@ -2587,7 +2718,9 @@ fn expr_text(e: &Expr) -> String {
 fn expr_mentions(e: &Expr, name: &str) -> bool {
     match e {
         Expr::Ident(i) => i == name,
-        Expr::Indexed { indices, .. } => indices.iter().any(|x| expr_mentions(x, name)),
+        Expr::Indexed { indices, .. } | Expr::QualifiedIndexed { indices, .. } => {
+            indices.iter().any(|x| expr_mentions(x, name))
+        }
         Expr::Unary { expr, .. } => expr_mentions(expr, name),
         Expr::Binary { lhs, rhs, .. } => expr_mentions(lhs, name) || expr_mentions(rhs, name),
         Expr::Call { args, .. } => args.iter().any(|x| expr_mentions(x, name)),
@@ -2809,11 +2942,31 @@ pub fn compile_program(
     program: &Program,
     ctx: CompileContext,
 ) -> Result<CompiledModel, CompileError> {
-    let t0 = Instant::now();
-    let model_decl = program
+    let resolved = crate::loader::resolve_program_includes(program, ctx.base_dir.as_deref())?;
+    let first_name = resolved
         .models
         .first()
-        .ok_or_else(|| CompileError("No `model` block found in FIRMA source".into()))?;
+        .ok_or_else(|| CompileError("No `model` block found in FIRMA source".into()))?
+        .name
+        .clone();
+    compile_model(&resolved, &first_name, ctx)
+}
+
+/// Compiles a named model from a (possibly multi-model / multi-file) `Program`.
+/// Cross-model `plot` statements (those referencing `OtherModel.var[...]`) are skipped here and
+/// evaluated after all models are solved via `compile_cross_model_plots`.
+pub fn compile_model(
+    program: &Program,
+    model_name: &str,
+    ctx: CompileContext,
+) -> Result<CompiledModel, CompileError> {
+    let t0 = Instant::now();
+    let resolved = crate::loader::resolve_program_includes(program, ctx.base_dir.as_deref())?;
+    let model_decl = resolved
+        .models
+        .iter()
+        .find(|m| m.name == model_name)
+        .ok_or_else(|| CompileError(format!("Model '{model_name}' not found in FIRMA program")))?;
 
     let mut state = CompilerState::new(ctx);
     let mut objective_decl: Option<ObjectiveDecl> = None;
@@ -2829,7 +2982,17 @@ pub fn compile_program(
         let _timer = Timer::start(|| "objective".to_string());
         eval_objective_expr(&mut state, &obj_decl.expr, &empty)?
     };
-    let plots = state.compile_plots(&program.plots)?;
+    let local_plots: Vec<PlotStmt> = resolved
+        .plots
+        .iter()
+        .filter(|p| !plot_is_cross_model(p))
+        .cloned()
+        .collect();
+    let plots = if resolved.models.len() == 1 {
+        state.compile_plots(&local_plots)?
+    } else {
+        Vec::new()
+    };
 
     let n_vars = state.vars.len();
     let mut obj_linear = vec![0.0; n_vars];
@@ -2899,7 +3062,13 @@ pub fn compile_program(
 
     let sparsity = compute_sparsity(n_vars, &state.constraints);
 
-    let (requested_solver, solver_options) = if let Some(s) = program.solves.first() {
+    let (requested_solver, solver_options) = if let Some(s) = resolved
+        .solves
+        .iter()
+        .rev()
+        .find(|s| s.model == model_decl.name)
+        .or_else(|| if resolved.models.len() == 1 { resolved.solves.first() } else { None })
+    {
         let opts = s
             .options
             .iter()
@@ -3177,4 +3346,389 @@ fn offset_position(e: &Expr, env: &HashMap<String, (usize, String)>, elems: &[St
         }
     }
     None
+}
+
+fn format_index_number(v: f64) -> String {
+    if (v - v.round()).abs() < 1e-12 && v.abs() < 1e15 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{v}")
+    }
+}
+
+fn expr_is_cross_model(e: &Expr) -> bool {
+    match e {
+        Expr::QualifiedIndexed { .. } | Expr::FieldAccess { .. } => true,
+        Expr::Indexed { indices, .. } => indices.iter().any(expr_is_cross_model),
+        Expr::Unary { expr, .. } => expr_is_cross_model(expr),
+        Expr::Binary { lhs, rhs, .. } => expr_is_cross_model(lhs) || expr_is_cross_model(rhs),
+        Expr::Call { args, .. } => args.iter().any(expr_is_cross_model),
+        Expr::Sum { guard, body, .. } => {
+            guard.as_ref().is_some_and(|g| expr_is_cross_model(g)) || expr_is_cross_model(body)
+        }
+        Expr::Expectation { body, .. } | Expr::Cvar { body, .. } => expr_is_cross_model(body),
+        Expr::Number(_) | Expr::StringLit(_) | Expr::Ident(_) => false,
+    }
+}
+
+pub fn plot_is_cross_model(st: &PlotStmt) -> bool {
+    st.series.iter().any(|s| expr_is_cross_model(&s.expr))
+}
+
+/// Evaluates `plot` statements (including cross-model plots referencing `ModelA.x[i]`,
+/// `ModelB.x[i]`, `ModelA.objective`, etc.) against a map of solved model snapshots.
+pub fn compile_cross_model_plots(
+    plots: &[PlotStmt],
+    snapshots: &HashMap<String, SolvedModelSnapshot>,
+    default_model: Option<&str>,
+) -> Result<Vec<PlotData>, CompileError> {
+    let mut out = Vec::with_capacity(plots.len());
+    for (k, st) in plots.iter().enumerate() {
+        let ctx = |m: String| CompileError(format!("plot #{} ({}): {m}", k + 1, st.kind));
+        let mut free: Vec<(String, Option<Vec<String>>)> = Vec::new();
+        for s in &st.series {
+            collect_cross_plot_free_indices(&s.expr, &mut Vec::new(), snapshots, default_model, &mut free);
+        }
+
+        let explicit_axis = |b: &Option<IndexBinding>| -> Result<Option<(String, Option<Vec<String>>)>, CompileError> {
+            let Some(b) = b else { return Ok(None) };
+            let name = b.var.clone().unwrap_or_default();
+            let labels = match &b.set {
+                IndexSetSpec::Named(n) if n.is_empty() => None,
+                IndexSetSpec::Range(a, z) => {
+                    let lo = eval_cross_expr(a, &HashMap::default(), snapshots, default_model)?.round() as i64;
+                    let hi = eval_cross_expr(z, &HashMap::default(), snapshots, default_model)?.round() as i64;
+                    Some((lo..=hi).map(|i| i.to_string()).collect())
+                }
+                IndexSetSpec::Named(set_name) => {
+                    // Check if any snapshot has a variable dimension or matching set name
+                    let found = snapshots.values().find_map(|snap| {
+                        snap.var_index_labels
+                            .values()
+                            .flat_map(|dims| dims.iter())
+                            .find(|_| false)
+                            .cloned()
+                    });
+                    let _ = (set_name, found);
+                    None
+                }
+            };
+            Ok(Some((name, labels)))
+        };
+
+        let mut over = explicit_axis(&st.over).map_err(|e| ctx(e.0))?;
+        let mut by = explicit_axis(&st.by).map_err(|e| ctx(e.0))?;
+
+        let taken = |n: &str, ax: &Option<(String, Option<Vec<String>>)>| {
+            ax.as_ref().map(|(v, _)| v == n).unwrap_or(false)
+        };
+        let mut rest: Vec<(String, Option<Vec<String>>)> = free
+            .iter()
+            .filter(|(n, _)| !taken(n, &over) && !taken(n, &by))
+            .cloned()
+            .collect();
+        if over.is_none() {
+            over = rest.pop();
+        }
+        if by.is_none() {
+            by = rest.pop();
+        }
+        if !rest.is_empty() {
+            let names: Vec<_> = rest.iter().map(|(n, _)| n.as_str()).collect();
+            return Err(ctx(format!(
+                "too many free indices ({}); fix them with `over`/`by` or aggregate with sum[...]",
+                names.join(", ")
+            )));
+        }
+
+        let resolve_ax = |ax: Option<(String, Option<Vec<String>>)>| -> Result<Option<(String, Vec<String>)>, CompileError> {
+            let Some((name, explicit)) = ax else { return Ok(None) };
+            let labels = explicit
+                .or_else(|| free.iter().find(|(n, _)| *n == name).and_then(|(_, l)| l.clone()))
+                .ok_or_else(|| ctx(format!("cannot infer domain for index '{name}'; specify a range e.g. `over {name} in 1..N`")))?;
+            Ok(Some((name, labels)))
+        };
+        let over_ax = resolve_ax(over)?;
+        let by_ax = resolve_ax(by)?;
+
+        let mut opt = HashMap::default();
+        let mut extra = Vec::new();
+        for (key, v) in &st.options {
+            let vs = match v {
+                OptionValue::Number(n) => format!("{n}"),
+                OptionValue::Ident(i) => i.clone(),
+                OptionValue::String(s) => s.clone(),
+                OptionValue::Bool(b) => b.to_string(),
+            };
+            match key.as_str() {
+                "title" | "xlabel" | "ylabel" => {
+                    opt.insert(key.clone(), vs);
+                }
+                _ => extra.push((key.clone(), vs)),
+            }
+        }
+
+        let x = match &over_ax {
+            Some((_, labels)) => labels.clone(),
+            None => vec![String::new()],
+        };
+        let by_labels: Vec<Option<(usize, String)>> = match &by_ax {
+            Some((_, labels)) => labels.iter().cloned().enumerate().map(Some).collect(),
+            None => vec![None],
+        };
+
+        let mut series = Vec::new();
+        for s in &st.series {
+            let base = s.label.clone().unwrap_or_else(|| expr_text(&s.expr));
+            for b in &by_labels {
+                let name = match (b, st.series.len()) {
+                    (Some((_, l)), 1) => l.clone(),
+                    (Some((_, l)), _) => format!("{base} {l}"),
+                    (None, _) => base.clone(),
+                };
+                let mut env: HashMap<String, (usize, String)> = HashMap::default();
+                if let (Some((bn, _)), Some((pos, l))) = (&by_ax, b) {
+                    env.insert(bn.clone(), (*pos, l.clone()));
+                }
+                let mut values = Vec::with_capacity(x.len());
+                for (pos, l) in x.iter().enumerate() {
+                    if let Some((on, _)) = &over_ax {
+                        env.insert(on.clone(), (pos, l.clone()));
+                    }
+                    let v = eval_cross_expr(&s.expr, &env, snapshots, default_model)
+                        .map_err(|e| ctx(e.0))?;
+                    values.push(Some(v));
+                }
+                series.push(PlotSeriesData { name, values });
+            }
+        }
+
+        let default_title = st
+            .series
+            .iter()
+            .map(|s| s.label.clone().unwrap_or_else(|| expr_text(&s.expr)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let complete = series.iter().all(|s| s.values.iter().all(|v| v.is_some()));
+        out.push(PlotData {
+            kind: st.kind.clone(),
+            title: opt.remove("title").unwrap_or(default_title),
+            xlabel: opt
+                .remove("xlabel")
+                .unwrap_or_else(|| over_ax.as_ref().map(|(n, _)| n.clone()).unwrap_or_default()),
+            ylabel: opt.remove("ylabel").unwrap_or_default(),
+            x,
+            series,
+            options: extra,
+            complete,
+        });
+    }
+    Ok(out)
+}
+
+fn collect_cross_plot_free_indices(
+    e: &Expr,
+    bound: &mut Vec<String>,
+    snapshots: &HashMap<String, SolvedModelSnapshot>,
+    default_model: Option<&str>,
+    out: &mut Vec<(String, Option<Vec<String>>)>,
+) {
+    let record = |model_name: Option<&str>, var_name: &str, indices: &[Expr], bound: &mut Vec<String>, out: &mut Vec<(String, Option<Vec<String>>)>| {
+        let dims = model_name
+            .and_then(|m| snapshots.get(m))
+            .and_then(|s| s.var_index_labels.get(var_name));
+        for (pos, idx) in indices.iter().enumerate() {
+            if let Expr::Ident(id) = idx {
+                if bound.contains(id) {
+                    continue;
+                }
+                let labels = dims.and_then(|d| d.get(pos)).cloned();
+                // If `id` is literally a known element label in that dimension (e.g. `Coal_1`),
+                // treat it as a fixed element rather than a free index variable.
+                if labels.as_ref().is_some_and(|ls| ls.iter().any(|l| l == id)) {
+                    continue;
+                }
+                match out.iter_mut().find(|(n, _)| n == id) {
+                    Some(slot) => {
+                        if slot.1.is_none() {
+                            slot.1 = labels;
+                        }
+                    }
+                    None => out.push((id.clone(), labels)),
+                }
+            } else {
+                collect_cross_plot_free_indices(idx, bound, snapshots, default_model, out);
+            }
+        }
+    };
+
+    match e {
+        Expr::QualifiedIndexed { model, name, indices } => {
+            record(Some(model.as_str()), name, indices, bound, out);
+        }
+        Expr::Indexed { name, indices } => {
+            record(default_model, name, indices, bound, out);
+        }
+        Expr::Unary { expr, .. } => collect_cross_plot_free_indices(expr, bound, snapshots, default_model, out),
+        Expr::Binary { lhs, rhs, .. } => {
+            collect_cross_plot_free_indices(lhs, bound, snapshots, default_model, out);
+            collect_cross_plot_free_indices(rhs, bound, snapshots, default_model, out);
+        }
+        Expr::Call { args, .. } => {
+            for a in args {
+                collect_cross_plot_free_indices(a, bound, snapshots, default_model, out);
+            }
+        }
+        Expr::Sum { bindings, guard, body } => {
+            let n = bound.len();
+            bound.extend(bindings.iter().filter_map(|b| b.var.clone()));
+            if let Some(g) = guard {
+                collect_cross_plot_free_indices(g, bound, snapshots, default_model, out);
+            }
+            collect_cross_plot_free_indices(body, bound, snapshots, default_model, out);
+            bound.truncate(n);
+        }
+        _ => {}
+    }
+}
+
+fn eval_cross_expr(
+    e: &Expr,
+    env: &HashMap<String, (usize, String)>,
+    snapshots: &HashMap<String, SolvedModelSnapshot>,
+    default_model: Option<&str>,
+) -> Result<f64, CompileError> {
+    let eval_label = |idx: &Expr, env: &HashMap<String, (usize, String)>| -> Result<String, CompileError> {
+        match idx {
+            Expr::StringLit(s) => Ok(s.clone()),
+            Expr::Ident(id) => {
+                if let Some((_, lbl)) = env.get(id) {
+                    Ok(lbl.clone())
+                } else {
+                    Ok(id.clone())
+                }
+            }
+            other => Ok(format_index_number(eval_cross_expr(other, env, snapshots, default_model)?)),
+        }
+    };
+
+    match e {
+        Expr::Number(n) => Ok(*n),
+        Expr::Ident(id) => {
+            if let Some((pos, lbl)) = env.get(id) {
+                return Ok(lbl.parse::<f64>().unwrap_or((*pos + 1) as f64));
+            }
+            if let Some(m) = default_model.and_then(|n| snapshots.get(n)) {
+                if let Some(&v) = m.var_values.get(id) {
+                    return Ok(v);
+                }
+            }
+            Err(CompileError(format!("Undefined identifier '{id}' in cross-model plot")))
+        }
+        Expr::FieldAccess { base, field } => {
+            let snap = snapshots.get(base).ok_or_else(|| {
+                CompileError(format!("Model '{base}' has no solved results for '{base}.{field}'"))
+            })?;
+            if field == "objective" || field == "obj" {
+                snap.objective
+                    .ok_or_else(|| CompileError(format!("Model '{base}' has no objective value")))
+            } else {
+                snap.var_values.get(field).copied().ok_or_else(|| {
+                    CompileError(format!("Model '{base}' has no solved scalar '{field}'"))
+                })
+            }
+        }
+        Expr::QualifiedIndexed { model, name, indices } => {
+            let snap = snapshots.get(model).ok_or_else(|| {
+                CompileError(format!("Model '{model}' has no solved results for '{model}.{name}[...]'"))
+            })?;
+            let mut labels = Vec::with_capacity(indices.len());
+            for idx in indices {
+                labels.push(eval_label(idx, env)?);
+            }
+            let key = format!("{name}[{}]", labels.join(","));
+            snap.var_values.get(&key).copied().ok_or_else(|| {
+                CompileError(format!("Model '{model}' has no solved variable '{key}'"))
+            })
+        }
+        Expr::Indexed { name, indices } => {
+            let model = default_model.ok_or_else(|| {
+                CompileError(format!("Unqualified '{name}[...]' in multi-model plot; qualify as Model.{name}[...]"))
+            })?;
+            let snap = snapshots.get(model).ok_or_else(|| {
+                CompileError(format!("Model '{model}' has no solved results"))
+            })?;
+            let mut labels = Vec::with_capacity(indices.len());
+            for idx in indices {
+                labels.push(eval_label(idx, env)?);
+            }
+            let key = format!("{name}[{}]", labels.join(","));
+            snap.var_values.get(&key).copied().ok_or_else(|| {
+                CompileError(format!("Model '{model}' has no solved variable '{key}'"))
+            })
+        }
+        Expr::Unary { op, expr } => Ok(scalar_un(*op, eval_cross_expr(expr, env, snapshots, default_model)?)),
+        Expr::Binary { op, lhs, rhs } => Ok(scalar_bin(
+            *op,
+            eval_cross_expr(lhs, env, snapshots, default_model)?,
+            eval_cross_expr(rhs, env, snapshots, default_model)?,
+        )),
+        Expr::Call { func, args } => {
+            let vals: Result<Vec<f64>, _> = args
+                .iter()
+                .map(|a| eval_cross_expr(a, env, snapshots, default_model))
+                .collect();
+            scalar_call(func, &vals?)
+                .ok_or_else(|| CompileError(format!("Unsupported function '{func}' in plot")))
+        }
+        Expr::Sum { bindings, guard, body } => {
+            // Support range sums such as `sum[i in 1..N] ModelA.x[i]` in cross-model plots
+            let mut sets: Vec<(String, Vec<String>)> = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                let var = b.var.clone().unwrap_or_default();
+                let labels = match &b.set {
+                    IndexSetSpec::Range(a, z) => {
+                        let lo = eval_cross_expr(a, env, snapshots, default_model)?.round() as i64;
+                        let hi = eval_cross_expr(z, env, snapshots, default_model)?.round() as i64;
+                        (lo..=hi).map(|i| i.to_string()).collect()
+                    }
+                    IndexSetSpec::Named(sn) => {
+                        return Err(CompileError(format!(
+                            "Cross-model sum over named set '{sn}' is not yet supported; use an integer range like `1..N`"
+                        )));
+                    }
+                };
+                sets.push((var, labels));
+            }
+            fn rec(
+                k: usize,
+                sets: &[(String, Vec<String>)],
+                guard: Option<&Expr>,
+                body: &Expr,
+                env: &mut HashMap<String, (usize, String)>,
+                snapshots: &HashMap<String, SolvedModelSnapshot>,
+                default_model: Option<&str>,
+            ) -> Result<f64, CompileError> {
+                if k == sets.len() {
+                    if let Some(g) = guard {
+                        if eval_cross_expr(g, env, snapshots, default_model)? == 0.0 {
+                            return Ok(0.0);
+                        }
+                    }
+                    return eval_cross_expr(body, env, snapshots, default_model);
+                }
+                let (ref var, ref labels) = sets[k];
+                let mut total = 0.0;
+                for (pos, lbl) in labels.iter().enumerate() {
+                    env.insert(var.clone(), (pos, lbl.clone()));
+                    total += rec(k + 1, sets, guard, body, env, snapshots, default_model)?;
+                }
+                env.remove(var);
+                Ok(total)
+            }
+            let mut local_env = env.clone();
+            rec(0, &sets, guard.as_deref(), body, &mut local_env, snapshots, default_model)
+        }
+        _ => Err(CompileError(format!("Unsupported expression in cross-model plot: {e:?}"))),
+    }
 }

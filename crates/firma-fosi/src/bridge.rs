@@ -11,6 +11,7 @@ use firma_ir::{CompiledModel, ConstraintOp, LinearConstraint, ProblemClass};
 use crate::clarabel_solver::solve_with_clarabel_native;
 use crate::commercial_plugin::{solve_with_commercial_plugin, CommercialVendor};
 use crate::external_solvers::discover_all_solvers;
+use crate::mp_driver::{solve_with_external_driver, ExternalDriverKind};
 use crate::native_solver::solve_with_firma_native;
 use crate::traits::{BridgeConfig, BridgeWarning, SolveResponse, SolveStatus, SolverInfo, TelemetryPoint};
 
@@ -88,6 +89,8 @@ fn dispatch_direct(solver_id: &str, model: &CompiledModel) -> SolveResponse {
         other => {
             if let Some(vendor) = CommercialVendor::from_id(other) {
                 solve_with_commercial_plugin(vendor, model)
+            } else if let Some(ext) = ExternalDriverKind::from_id(other) {
+                solve_with_external_driver(ext, model)
             } else {
                 SolveResponse::error(solver_id, model.problem_class, format!("Unknown solver '{solver_id}'"))
             }
@@ -99,15 +102,15 @@ fn dispatch_direct(solver_id: &str, model: &CompiledModel) -> SolveResponse {
 /// Preferred solvers per problem class, best first (open-source / native first, then commercial).
 fn preference(class: ProblemClass) -> &'static [&'static str] {
     match class {
-        ProblemClass::LP => &["HiGHS", "Clarabel", "Gurobi", "CPLEX", "FIRMA_Native"],
-        ProblemClass::MILP => &["HiGHS", "Gurobi", "CPLEX", "Xpress", "FIRMA_Native"],
-        ProblemClass::QP => &["Clarabel", "HiGHS", "Gurobi", "Ipopt"],
-        ProblemClass::MIQP => &["Gurobi", "CPLEX", "Xpress"],
-        ProblemClass::SOCP => &["Clarabel", "MOSEK", "Gurobi", "Ipopt"],
-        ProblemClass::MISOCP => &["Gurobi", "MOSEK", "CPLEX", "Xpress"],
-        ProblemClass::SDP => &["Clarabel", "MOSEK"],
-        ProblemClass::NLP => &["Ipopt", "KNITRO"],
-        ProblemClass::MINLP => &["KNITRO"],
+        ProblemClass::LP => &["HiGHS", "Clarabel", "Gurobi", "CPLEX", "COPT", "cuOpt", "SCIP", "CBC", "GLPK", "FIRMA_Native"],
+        ProblemClass::MILP => &["HiGHS", "Gurobi", "CPLEX", "COPT", "Xpress", "cuOpt", "SCIP", "CBC", "GLPK", "FIRMA_Native"],
+        ProblemClass::QP => &["Clarabel", "HiGHS", "Gurobi", "COPT", "Ipopt", "SCIP"],
+        ProblemClass::MIQP => &["Gurobi", "CPLEX", "COPT", "Xpress", "SCIP"],
+        ProblemClass::SOCP => &["Clarabel", "MOSEK", "Gurobi", "COPT", "Ipopt"],
+        ProblemClass::MISOCP => &["Gurobi", "MOSEK", "COPT", "CPLEX", "Xpress"],
+        ProblemClass::SDP => &["Clarabel", "MOSEK", "COPT"],
+        ProblemClass::NLP => &["Ipopt", "KNITRO", "CONOPT", "BARON"],
+        ProblemClass::MINLP => &["KNITRO", "BARON", "SCIP", "SHOT", "Bonmin"],
     }
 }
 
